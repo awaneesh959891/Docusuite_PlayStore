@@ -376,7 +376,11 @@ stages:
               }
           }
           finally {
-              Remove-Item -LiteralPath $storePasswordFile, $keyPasswordFile -Force -ErrorAction SilentlyContinue
+              foreach ($passwordFile in @($storePasswordFile, $keyPasswordFile)) {
+                  if (Test-Path -LiteralPath $passwordFile) {
+                      Remove-Item -LiteralPath $passwordFile -Force -ErrorAction Stop
+                  }
+              }
           }
 
           Write-Host "Android AAB build completed successfully."
