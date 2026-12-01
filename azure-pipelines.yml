@@ -14,13 +14,12 @@ trigger:
       - README.md
       - docs/**
 
-pr:
-  branches:
-    include:
-      - main
+# Azure Repos pull request validation is configured using a branch policy.
+# This release-signing pipeline is intended for trusted main-branch runs.
+pr: none
 
 pool:
-  vmImage: 'windows-latest'
+  vmImage: 'windows-2022'
 
 variables:
   # Azure DevOps:
@@ -33,7 +32,7 @@ variables:
     value: '$(Build.SourcesDirectory)\MauiApp.csproj'
 
   - name: dotnetVersion
-    value: '11.0.x'
+    value: '11.0.100'
 
   - name: targetFramework
     value: 'net11.0-android'
@@ -57,6 +56,7 @@ stages:
 
 - stage: Build
   displayName: 'Build DocSuite Android'
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
 
   jobs:
 
@@ -181,26 +181,29 @@ stages:
           dotnet workload list
 
     # ========================================================
-    # 6. Restore workloads
+    # 6. Install Android SDK dependencies
     # ========================================================
 
     - task: PowerShell@2
-      displayName: 'Restore .NET workloads'
+      displayName: 'Install Android SDK dependencies'
       inputs:
         targetType: 'inline'
         script: |
           $ErrorActionPreference = "Stop"
-
-          Write-Host "Restoring workloads for:"
-          Write-Host "$(projectPath)"
-
-          dotnet workload restore "$(projectPath)"
-
-          if ($LASTEXITCODE -ne 0) {
-              throw "MAUI workload restore failed."
+          if (-not $env:ANDROID_HOME -or -not $env:JAVA_HOME_21_X64) {
+              throw "The agent must provide ANDROID_HOME and JAVA_HOME_21_X64."
           }
-
-          Write-Host "MAUI workload restore completed successfully."
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          dotnet build "$(projectPath)" -t:InstallAndroidDependencies `
+            -f "$(targetFramework)" `
+            "-p:AndroidSdkDirectory=$env:ANDROID_HOME" `
+            "-p:JavaSdkDirectory=$env:JAVA_HOME" `
+            -p:AcceptAndroidSDKLicenses=true
+          if ($LASTEXITCODE -ne 0) {
+              throw "Android SDK dependency installation failed."
+          }
+          Write-Host "##vso[task.setvariable variable=JAVA_HOME]$env:JAVA_HOME"
+          Write-Host "##vso[task.prependpath]$env:JAVA_HOME\bin"
 
     # ========================================================
     # 7. Restore NuGet packages for Android
@@ -262,16 +265,11 @@ stages:
               throw "Android keystore was not downloaded."
           }
 
-          if (-not $env:KEY_ALIAS) {
-              throw "ANDROID_KEY_ALIAS is missing from the variable group."
-          }
-
-          if (-not $env:KEY_PASSWORD) {
-              throw "ANDROID_KEY_PASSWORD is missing from the variable group."
-          }
-
-          if (-not $env:KEYSTORE_PASSWORD) {
-              throw "ANDROID_KEYSTORE_PASSWORD is missing from the variable group."
+          foreach ($name in @('KEY_ALIAS', 'KEY_PASSWORD', 'KEYSTORE_PASSWORD')) {
+              $value = [Environment]::GetEnvironmentVariable($name)
+              if ([string]::IsNullOrWhiteSpace($value) -or $value -match '^\$\([^)]+\)$') {
+                  throw "Required signing variable $name is missing."
+              }
           }
 
           Write-Host "Keystore found."
@@ -299,7 +297,7 @@ stages:
           keytool `
             -list `
             -keystore $keystorePath `
-            -storepass $env:KEYSTORE_PASSWORD `
+            -storepass:env KEYSTORE_PASSWORD `
             -alias $env:KEY_ALIAS
 
           if ($LASTEXITCODE -ne 0) {
@@ -319,9 +317,11 @@ stages:
         script: |
           $ErrorActionPreference = "Stop"
 
-          # Google Play versionCode must increase for each release.
-          # The offset avoids conflicts with previously used low codes.
-          $versionCode = 10000 + [int]"$(Build.BuildId)"
+          # Confirm this code exceeds every version already uploaded to Google Play.
+          $versionCode = 10000L + [long]"$(Build.BuildId)"
+          if ($versionCode -gt 2100000000) {
+              throw "Android version code exceeds the Google Play limit."
+          }
           $displayVersion = "1.0.$(Build.BuildId)"
 
           Write-Host "Android version code: $versionCode"
@@ -352,21 +352,31 @@ stages:
           Write-Host "Version code: $(androidVersionCode)"
           Write-Host "Display version: $(androidDisplayVersion)"
 
-          dotnet publish "$(projectPath)" `
-            --framework "$(targetFramework)" `
-            --configuration "$(buildConfiguration)" `
-            --no-restore `
-            -p:AndroidPackageFormats=aab `
-            -p:AndroidKeyStore=true `
-            -p:AndroidSigningKeyStore="$(androidKeystore.secureFilePath)" `
-            -p:AndroidSigningKeyAlias="$env:KEY_ALIAS" `
-            -p:AndroidSigningKeyPass="env:ANDROID_KEY_PASSWORD" `
-            -p:AndroidSigningStorePass="env:ANDROID_KEYSTORE_PASSWORD" `
-            -p:ApplicationVersion="$(androidVersionCode)" `
-            -p:ApplicationDisplayVersion="$(androidDisplayVersion)"
+          $storePasswordFile = Join-Path $env:AGENT_TEMPDIRECTORY ([guid]::NewGuid().ToString() + '.storepass')
+          $keyPasswordFile = Join-Path $env:AGENT_TEMPDIRECTORY ([guid]::NewGuid().ToString() + '.keypass')
+          try {
+              [IO.File]::WriteAllText($storePasswordFile, $env:ANDROID_KEYSTORE_PASSWORD, [Text.UTF8Encoding]::new($false))
+              [IO.File]::WriteAllText($keyPasswordFile, $env:ANDROID_KEY_PASSWORD, [Text.UTF8Encoding]::new($false))
 
-          if ($LASTEXITCODE -ne 0) {
-              throw "Android AAB build or signing failed."
+              dotnet publish "$(projectPath)" `
+                --framework "$(targetFramework)" `
+                --configuration "$(buildConfiguration)" `
+                --no-restore `
+                -p:AndroidPackageFormat=aab `
+                -p:AndroidKeyStore=true `
+                "-p:AndroidSigningKeyStore=$(androidKeystore.secureFilePath)" `
+                "-p:AndroidSigningKeyAlias=$env:KEY_ALIAS" `
+                "-p:AndroidSigningKeyPass=file:$keyPasswordFile" `
+                "-p:AndroidSigningStorePass=file:$storePasswordFile" `
+                -p:ApplicationVersion="$(androidVersionCode)" `
+                -p:ApplicationDisplayVersion="$(androidDisplayVersion)"
+
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Android AAB build or signing failed."
+              }
+          }
+          finally {
+              Remove-Item -LiteralPath $storePasswordFile, $keyPasswordFile -Force -ErrorAction SilentlyContinue
           }
 
           Write-Host "Android AAB build completed successfully."
@@ -382,35 +392,11 @@ stages:
         script: |
           $ErrorActionPreference = "Stop"
 
-          $aabFiles = Get-ChildItem `
-            -Path "$(Build.SourcesDirectory)" `
-            -Filter "*.aab" `
-            -Recurse
-
-          if (-not $aabFiles) {
-              throw "No Android App Bundle was generated."
+          $bundlePath = Join-Path "$(Build.SourcesDirectory)" 'bin\Release\net11.0-android\publish\com.awaneesh.docsuite-Signed.aab'
+          if (-not (Test-Path -LiteralPath $bundlePath -PathType Leaf)) {
+              throw "The expected signed AAB was not generated: $bundlePath"
           }
-
-          Write-Host "Generated AAB files:"
-
-          foreach ($file in $aabFiles) {
-              Write-Host $file.FullName
-          }
-
-          $selectedAab = $aabFiles |
-            Where-Object { $_.Name -like "*-Signed.aab" } |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-
-          if (-not $selectedAab) {
-              $selectedAab = $aabFiles |
-                Sort-Object LastWriteTime -Descending |
-                Select-Object -First 1
-          }
-
-          if (-not $selectedAab) {
-              throw "Unable to select an AAB file."
-          }
+          $selectedAab = Get-Item -LiteralPath $bundlePath
 
           Write-Host ""
           Write-Host "Selected AAB:"
@@ -495,6 +481,32 @@ stages:
               throw "Generated AAB is empty."
           }
 
+          $verification = & jarsigner -verify $finalAab 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $verification -notmatch 'jar verified\.' -or
+              $verification -match 'unsigned entries|jar is unsigned') {
+              throw "AAB signature verification failed: $verification"
+          }
+
+          $certificate = & keytool -printcert -jarfile $finalAab 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $certificate -notmatch 'SHA256:\s*([0-9A-Fa-f:]+)') {
+              throw "Unable to read the AAB signing certificate."
+          }
+          $expectedFingerprint = 'E4:23:A3:3C:9B:67:E5:7B:51:69:A6:DA:8F:F3:5B:B0:49:91:22:AF:E7:4E:77:F5:3E:9F:2D:06:13:46:3F:BA'
+          if ($Matches[1] -ne $expectedFingerprint) {
+              throw "AAB certificate does not match the DocSuite upload certificate."
+          }
+
+          $sdkPacks = Join-Path $env:DOTNET_ROOT 'packs\Microsoft.Android.Sdk.Windows'
+          $bundletool = Get-ChildItem -Path $sdkPacks -Filter 'bundletool.jar' -File -Recurse |
+              Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $bundletool) {
+              throw "Android bundletool was not found."
+          }
+          & java -jar $bundletool.FullName validate "--bundle=$finalAab" | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+              throw "Android App Bundle structural validation failed."
+          }
+          Write-Host "SHA-256: $((Get-FileHash -LiteralPath $finalAab -Algorithm SHA256).Hash)"
           Write-Host "Final AAB validation successful."
 
     # ========================================================
