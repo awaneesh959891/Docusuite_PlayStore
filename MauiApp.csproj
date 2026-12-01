@@ -20,7 +20,7 @@
 		<SingleProject>true</SingleProject>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-
+		<DefaultItemExcludes>$(DefaultItemExcludes);artifacts\**</DefaultItemExcludes>
 
 		<MauiEnableXamlCBindingWithSourceCompilation>true</MauiEnableXamlCBindingWithSourceCompilation>
 
@@ -85,6 +85,8 @@
 	</ItemGroup>
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+		<!-- Work around the Resizetizer SVG text loading regression: dotnet/maui#38507. -->
+		<PackageReference Include="Microsoft.Maui.Resizetizer" Version="10.0.100" PrivateAssets="all" NoWarn="NU1605" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.0" />
 		<PackageReference Include="PDFsharp" Version="6.2.4" />
 		<PackageReference Include="SkiaSharp" Version="4.156.0" />

@@ -146,9 +146,9 @@ dotnet publish -f net11.0-android -c Release -p:AndroidPackageFormat=apk
 ```
 If no keystore exists, the script creates an upload keystore. **Never commit a keystore or its passwords, and back it up**: without it you cannot publish updates. Google Play also requires your own Play Console account, listing, privacy policy and (for new apps) Play App Signing.
 
-### Azure DevOps Android CI
+### Azure DevOps release artifacts
 
-`azure-pipelines.yml` builds and verifies a signed AAB for `main`, then publishes it as the `DocSuite-Android` pipeline artifact. It does not upload to Google Play. Azure Repos PR validation must be configured separately with a branch policy; do not expose release signing credentials to untrusted PR code. Protect the main branch, pipeline definition, variable group, and secure file with appropriate permissions and approvals.
+`azure-pipelines.yml` builds three separate artifacts for `main`: `Android` (signed AAB), `Windows` (unsigned x64 MSIX), and `Mac` (unsigned Mac Catalyst app ZIP). It does not upload or deploy them. Windows and Mac artifacts are build outputs, not store-ready packages: Windows needs an appropriate signing certificate; Mac needs Apple signing and, for direct distribution, notarization. Azure Repos PR validation must be configured separately with a branch policy; do not expose release signing credentials to untrusted PR code. Protect the main branch, pipeline definition, variable group, and secure file with appropriate permissions and approvals.
 
 Before running the pipeline:
 
@@ -157,7 +157,9 @@ Before running the pipeline:
 3. Confirm that the certificate fingerprint in the pipeline matches the registered upload certificate. If the upload key is legitimately changed, update the fingerprint after the Play Console key reset is complete.
 4. Check the generated version code (`10000 + Build.BuildId`) is greater than every version already uploaded to Play, including other tracks and pipelines. Adjust the offset if needed. The pipeline does not query Play Console.
 
-The hosted agent must provide JDK 21 and Android SDK access and accept the Android SDK licenses. The pipeline installs .NET 11.0.100, the MAUI Android workload, and required Android SDK components. It verifies the bundle signature and structure, but Play policy, app functionality, and Play Console acceptance still require separate validation.
+The Windows agent must provide JDK 21 and Android SDK access and accept the Android SDK licenses. The pipeline installs .NET 11.0.100 and the appropriate MAUI workload for each job. The Mac job uses the `xcode-27` image in the **GitHub-hosted Agents** pool, which must be enabled in Azure DevOps billing and is charged per minute; .NET 11 requires Xcode 27.2 or later. Each artifact is published independently. The AAB signature and structure are checked, but store acceptance and application functionality require separate validation.
+
+The project temporarily pins the build-time MAUI Resizetizer to 10.0.100 to avoid the SVG text rendering failure in the 11.0.0 task. Remove this workaround when a compatible upstream fix has been validated across all targets.
 
 ### iOS / Mac Catalyst
 Requires a Mac with Xcode, an Apple Developer account and provisioning profiles. Pair Visual Studio with the Mac, or build on the Mac:
