@@ -1,9 +1,6 @@
-# ============================================================
-# DocSuite - .NET MAUI Android CI
-# Build, sign and publish AAB as an Azure DevOps artifact
-# ============================================================
+# DocSuite release artifacts: signed Android AAB, unsigned Windows and Mac builds.
 
-name: 'DocSuite-Android-$(Date:yyyyMMdd).$(Rev:r)'
+name: 'DocSuite-$(Date:yyyyMMdd).$(Rev:r)'
 
 trigger:
   branches:
@@ -46,16 +43,16 @@ variables:
     value: 'docsuite-upload.jks'
 
   - name: artifactName
-    value: 'DocSuite-Android'
+    value: 'Android'
 
   - name: outputDirectory
-    value: '$(Build.ArtifactStagingDirectory)\android'
+    value: '$(Build.ArtifactStagingDirectory)\Android'
 
 
 stages:
 
 - stage: Build
-  displayName: 'Build DocSuite Android'
+  displayName: 'Build DocSuite artifacts'
   condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
 
   jobs:
@@ -524,4 +521,91 @@ stages:
       inputs:
         targetPath: '$(outputDirectory)'
         artifact: '$(artifactName)'
+
+  - job: BuildWindows
+    displayName: 'Build Windows MSIX (unsigned)'
+    pool:
+      vmImage: 'windows-2022'
+    steps:
+    - checkout: self
+      clean: true
+    - task: UseDotNet@2
+      displayName: 'Install .NET 11 SDK'
+      inputs:
+        packageType: 'sdk'
+        version: '$(dotnetVersion)'
+        includePreviewVersions: true
+    - task: PowerShell@2
+      displayName: 'Install MAUI Windows workload'
+      inputs:
+        targetType: 'inline'
+        script: |
+          $ErrorActionPreference = 'Stop'
+          dotnet workload install maui-windows
+          if ($LASTEXITCODE -ne 0) { throw 'MAUI Windows workload installation failed.' }
+    - task: PowerShell@2
+      displayName: 'Publish Windows MSIX'
+      inputs:
+        targetType: 'inline'
+        script: |
+          $ErrorActionPreference = 'Stop'
+          $output = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'Windows'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          dotnet publish "$(projectPath)" -f net11.0-windows10.0.19041.0 -c Release `
+            -p:TargetFrameworks=net11.0-windows10.0.19041.0 `
+            -p:AppxPackageSigningEnabled=false '-p:PackageCertificateThumbprint=' `
+            -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxBundle=Never `
+            "-p:AppxPackageDir=$output\"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows MSIX build failed.' }
+          $packages = @(Get-ChildItem -LiteralPath $output -Recurse -Filter '*.msix' -File)
+          if ($packages.Count -ne 1 -or $packages[0].Length -eq 0) {
+              throw 'Expected exactly one non-empty Windows MSIX.'
+          }
+          Write-Host "Unsigned MSIX: $($packages[0].FullName)"
+          Write-Host "SHA-256: $((Get-FileHash -LiteralPath $packages[0].FullName -Algorithm SHA256).Hash)"
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Windows artifact'
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)\Windows'
+        artifact: 'Windows'
+
+  - job: BuildMac
+    displayName: 'Build Mac Catalyst app (unsigned)'
+    pool:
+      name: 'GitHub-hosted Agents'
+      vmImage: 'xcode-27'
+    steps:
+    - checkout: self
+      clean: true
+    - task: UseDotNet@2
+      displayName: 'Install .NET 11 SDK'
+      inputs:
+        packageType: 'sdk'
+        version: '$(dotnetVersion)'
+        includePreviewVersions: true
+    - bash: |
+        set -euo pipefail
+        xcodebuild -version
+        dotnet workload install maui-maccatalyst
+      displayName: 'Install MAUI Mac Catalyst workload'
+    - bash: |
+        set -euo pipefail
+        dotnet publish "$BUILD_SOURCESDIRECTORY/MauiApp.csproj" \
+          -f net11.0-maccatalyst -c Release \
+          -p:TargetFrameworks=net11.0-maccatalyst -p:CreatePackage=false
+        app="$BUILD_SOURCESDIRECTORY/bin/Release/net11.0-maccatalyst/DocSuite.app"
+        if [ ! -d "$app" ]; then
+          echo "Expected Mac Catalyst app not found: $app" >&2
+          exit 1
+        fi
+        output="$BUILD_ARTIFACTSTAGINGDIRECTORY/Mac"
+        mkdir -p "$output"
+        ditto -c -k --sequesterRsrc --keepParent "$app" "$output/DocSuite-Mac-unsigned.zip"
+        shasum -a 256 "$output/DocSuite-Mac-unsigned.zip"
+      displayName: 'Publish Mac Catalyst app'
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Mac artifact'
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)/Mac'
+        artifact: 'Mac'
         publishLocation: 'pipeline'
