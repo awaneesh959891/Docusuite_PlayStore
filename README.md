@@ -146,6 +146,19 @@ dotnet publish -f net11.0-android -c Release -p:AndroidPackageFormat=apk
 ```
 If no keystore exists, the script creates an upload keystore. **Never commit a keystore or its passwords, and back it up**: without it you cannot publish updates. Google Play also requires your own Play Console account, listing, privacy policy and (for new apps) Play App Signing.
 
+### Azure DevOps Android CI
+
+`azure-pipelines.yml` builds and verifies a signed AAB for `main`, then publishes it as the `DocSuite-Android` pipeline artifact. It does not upload to Google Play. Azure Repos PR validation must be configured separately with a branch policy; do not expose release signing credentials to untrusted PR code. Protect the main branch, pipeline definition, variable group, and secure file with appropriate permissions and approvals.
+
+Before running the pipeline:
+
+1. Upload `docsuite-upload.jks` to **Pipelines > Library > Secure files** and authorize the pipeline. This must contain the upload key matching the Play Console registration.
+2. Create and authorize the `DocSuite-Android-Secrets` variable group. Set `ANDROID_KEY_ALIAS` to `upload`, and set `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_PASSWORD` as secret variables. Do not commit credentials.
+3. Confirm that the certificate fingerprint in the pipeline matches the registered upload certificate. If the upload key is legitimately changed, update the fingerprint after the Play Console key reset is complete.
+4. Check the generated version code (`10000 + Build.BuildId`) is greater than every version already uploaded to Play, including other tracks and pipelines. Adjust the offset if needed. The pipeline does not query Play Console.
+
+The hosted agent must provide JDK 21 and Android SDK access and accept the Android SDK licenses. The pipeline installs .NET 11.0.100, the MAUI Android workload, and required Android SDK components. It verifies the bundle signature and structure, but Play policy, app functionality, and Play Console acceptance still require separate validation.
+
 ### iOS / Mac Catalyst
 Requires a Mac with Xcode, an Apple Developer account and provisioning profiles. Pair Visual Studio with the Mac, or build on the Mac:
 ```bash
