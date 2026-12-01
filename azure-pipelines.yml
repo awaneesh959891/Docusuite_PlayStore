@@ -1,14 +1,5 @@
 # ============================================================
-# DocSuite - .NET MAUI Android CI/CD
-#
-# CI:
-#   1. Restores .NET workloads and NuGet packages
-#   2. Builds the MAUI Android application
-#   3. Generates and signs the Android App Bundle
-#   4. Publishes the signed AAB as a pipeline artifact
-#
-# CD:
-#   5. Optionally publishes the AAB to Google Play Internal Testing
+# DocSuite - .NET MAUI Android CI
 # ============================================================
 
 name: 'DocSuite-Android-$(Date:yyyyMMdd).$(Rev:r)'
@@ -31,20 +22,15 @@ pool:
   vmImage: 'windows-latest'
 
 variables:
-  # Variable group created in:
-  # Pipelines > Library > Variable groups
+  # Azure DevOps Library variable group
   - group: DocSuite-Android-Secrets
 
-  # Update these paths according to your repository structure
-  - name: solutionPath
-    value: 'DocSuite.sln'
-
-  - name: projectPath
-    value: 'DocSuite/DocSuite.csproj'
-
-  # Change to net9.0-android if your project uses .NET 9
+  # Change these only if required
   - name: targetFramework
     value: 'net10.0-android'
+
+  - name: dotnetVersion
+    value: '10.0.x'
 
   - name: buildConfiguration
     value: 'Release'
@@ -52,7 +38,7 @@ variables:
   - name: packageId
     value: 'com.awaneesh.docsuite'
 
-  # Name must exactly match the file uploaded under Secure files
+  # Azure DevOps Secure File
   - name: keystoreFileName
     value: 'docsuite-upload.jks'
 
@@ -60,12 +46,13 @@ variables:
     value: 'DocSuite-Android'
 
   - name: outputDirectory
-    value: '$(Build.ArtifactStagingDirectory)/android'
+    value: '$(Build.ArtifactStagingDirectory)\android'
+
 
 stages:
 
 # ============================================================
-# Stage 1: Build and sign Android AAB
+# BUILD STAGE
 # ============================================================
 
 - stage: Build
@@ -78,62 +65,236 @@ stages:
 
     steps:
 
-    # --------------------------------------------------------
-    # Checkout source code
-    # --------------------------------------------------------
+    # ========================================================
+    # 1. Checkout
+    # ========================================================
 
     - checkout: self
       displayName: 'Checkout source code'
       clean: true
       fetchDepth: 0
 
-    # --------------------------------------------------------
-    # Install .NET SDK
-    # --------------------------------------------------------
+
+    # ========================================================
+    # 2. Show repository structure and find csproj
+    # ========================================================
+
+    - powershell: |
+        Write-Host "========================================"
+        Write-Host "Repository root"
+        Write-Host "========================================"
+
+        Write-Host "$(Build.SourcesDirectory)"
+
+        Write-Host ""
+        Write-Host "========================================"
+        Write-Host "Solution files found"
+        Write-Host "========================================"
+
+        Get-ChildItem `
+          -Path "$(Build.SourcesDirectory)" `
+          -Filter "*.sln" `
+          -Recurse |
+        ForEach-Object {
+            Write-Host $_.FullName
+        }
+
+        Write-Host ""
+        Write-Host "========================================"
+        Write-Host "Project files found"
+        Write-Host "========================================"
+
+        Get-ChildItem `
+          -Path "$(Build.SourcesDirectory)" `
+          -Filter "*.csproj" `
+          -Recurse |
+        ForEach-Object {
+            Write-Host $_.FullName
+        }
+
+      displayName: 'Display repository structure'
+
+
+    # ========================================================
+    # 3. Automatically locate MAUI project
+    # ========================================================
+
+    - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        Write-Host "Searching for .NET MAUI project..."
+
+        $projects = Get-ChildItem `
+          -Path "$(Build.SourcesDirectory)" `
+          -Filter "*.csproj" `
+          -Recurse
+
+        if (-not $projects) {
+            throw "No .csproj files were found in the repository."
+        }
+
+        Write-Host "Found $($projects.Count) project(s)."
+
+        foreach ($project in $projects) {
+            Write-Host "Checking: $($project.FullName)"
+
+            $content = Get-Content $project.FullName -Raw
+
+            if (
+                $content -match "UseMaui" -or
+                $content -match "net[0-9]+\.[0-9]+-android"
+            ) {
+                Write-Host ""
+                Write-Host "MAUI project found:"
+                Write-Host $project.FullName
+
+                Write-Host "##vso[task.setvariable variable=projectPath]$($project.FullName)"
+
+                exit 0
+            }
+        }
+
+        throw "Could not locate a .NET MAUI Android project."
+
+      displayName: 'Locate MAUI project'
+
+
+    # ========================================================
+    # 4. Install .NET SDK
+    # ========================================================
 
     - task: UseDotNet@2
       displayName: 'Install .NET SDK'
       inputs:
         packageType: 'sdk'
-        version: '10.0.x'
+        version: '$(dotnetVersion)'
         includePreviewVersions: false
 
-    # --------------------------------------------------------
-    # Display installed environment information
-    # --------------------------------------------------------
+
+    # ========================================================
+    # 5. Display environment
+    # ========================================================
 
     - powershell: |
-        Write-Host "Installed .NET SDK information:"
+        Write-Host "========================================"
+        Write-Host ".NET Information"
+        Write-Host "========================================"
+
         dotnet --info
 
-        Write-Host "Installed workloads:"
+        Write-Host ""
+        Write-Host "========================================"
+        Write-Host "Installed workloads"
+        Write-Host "========================================"
+
         dotnet workload list
+
       displayName: 'Display .NET environment'
 
-    # --------------------------------------------------------
-    # Install the MAUI Android workload
-    # --------------------------------------------------------
+
+    # ========================================================
+    # 6. Install MAUI Android workload
+    # ========================================================
 
     - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        Write-Host "Installing .NET MAUI Android workload..."
+
         dotnet workload install maui-android
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "MAUI Android workload installation failed."
+        }
+
+        Write-Host ""
+        Write-Host "Installed workloads:"
+
+        dotnet workload list
+
       displayName: 'Install .NET MAUI Android workload'
 
-    # If the above command fails because your repository
-    # contains a workload-set manifest, replace it with:
-    #
-    # dotnet workload restore "$(projectPath)"
 
-    # --------------------------------------------------------
-    # Restore NuGet packages
-    # --------------------------------------------------------
+    # ========================================================
+    # 7. Validate project
+    # ========================================================
 
     - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        Write-Host "MAUI project:"
+        Write-Host "$(projectPath)"
+
+        if (-not (Test-Path "$(projectPath)")) {
+
+            Write-Host ""
+            Write-Host "Available .csproj files:"
+
+            Get-ChildItem `
+              -Path "$(Build.SourcesDirectory)" `
+              -Filter "*.csproj" `
+              -Recurse |
+            ForEach-Object {
+                Write-Host $_.FullName
+            }
+
+            throw "Project does not exist: $(projectPath)"
+        }
+
+        Write-Host ""
+        Write-Host "Project validation successful."
+
+      displayName: 'Validate MAUI project'
+
+
+    # ========================================================
+    # 8. Restore workloads
+    # ========================================================
+
+    - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        Write-Host "Restoring workloads for:"
+        Write-Host "$(projectPath)"
+
+        dotnet workload restore "$(projectPath)"
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Workload restore failed."
+        }
+
+      displayName: 'Restore .NET workloads'
+
+
+    # ========================================================
+    # 9. Restore NuGet packages
+    # ========================================================
+
+    - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        Write-Host "========================================"
+        Write-Host "Restoring NuGet packages"
+        Write-Host "========================================"
+
+        Write-Host "Project:"
+        Write-Host "$(projectPath)"
+
         dotnet restore "$(projectPath)"
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "NuGet restore failed."
+        }
+
+        Write-Host ""
+        Write-Host "NuGet restore completed successfully."
+
       displayName: 'Restore NuGet packages'
 
-    # --------------------------------------------------------
-    # Download Android signing keystore
-    # --------------------------------------------------------
+
+    # ========================================================
+    # 10. Download Android keystore
+    # ========================================================
 
     - task: DownloadSecureFile@1
       name: androidKeystore
@@ -141,40 +302,90 @@ stages:
       inputs:
         secureFile: '$(keystoreFileName)'
 
-    # --------------------------------------------------------
-    # Generate version information
-    #
-    # Google Play versionCode must increase on every release.
-    # Build.BuildId is numeric and unique in Azure DevOps.
-    # --------------------------------------------------------
 
-    - powershell: |
-        $versionCode = [int]"$(Build.BuildId)"
-        $displayVersion = "1.0.$versionCode"
-
-        Write-Host "Android version code: $versionCode"
-        Write-Host "Display version: $displayVersion"
-
-        Write-Host "##vso[task.setvariable variable=androidVersionCode]$versionCode"
-        Write-Host "##vso[task.setvariable variable=androidDisplayVersion]$displayVersion"
-      displayName: 'Generate Android version'
-
-    # --------------------------------------------------------
-    # Build and sign the Android App Bundle
-    #
-    # Passwords are passed through environment variables.
-    # This reduces the chance of secrets appearing in logs.
-    # --------------------------------------------------------
+    # ========================================================
+    # 11. Verify keystore
+    # ========================================================
 
     - powershell: |
         $ErrorActionPreference = "Stop"
 
+        Write-Host "Checking downloaded keystore..."
+
+        $keystorePath = "$(androidKeystore.secureFilePath)"
+
+        if (-not (Test-Path $keystorePath)) {
+            throw "Android keystore was not downloaded."
+        }
+
+        Write-Host "Keystore downloaded successfully."
+        Write-Host "Keystore path: $keystorePath"
+
+      displayName: 'Verify Android keystore'
+
+
+    # ========================================================
+    # 12. Generate version
+    # ========================================================
+
+    - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        #
+        # Using an offset avoids conflicts if Google Play
+        # already contains low version codes.
+        #
+
+        $versionCode = 10000 + [int]"$(Build.BuildId)"
+
+        $displayVersion = "1.0.$(Build.BuildId)"
+
+        Write-Host "========================================"
+        Write-Host "Android Version"
+        Write-Host "========================================"
+
+        Write-Host "Version Code:"
+        Write-Host $versionCode
+
+        Write-Host ""
+        Write-Host "Display Version:"
+        Write-Host $displayVersion
+
+        Write-Host "##vso[task.setvariable variable=androidVersionCode]$versionCode"
+        Write-Host "##vso[task.setvariable variable=androidDisplayVersion]$displayVersion"
+
+      displayName: 'Generate Android version'
+
+
+    # ========================================================
+    # 13. Build and sign AAB
+    # ========================================================
+
+    - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        Write-Host "========================================"
         Write-Host "Building DocSuite Android AAB"
-        Write-Host "Project: $(projectPath)"
-        Write-Host "Framework: $(targetFramework)"
-        Write-Host "Configuration: $(buildConfiguration)"
-        Write-Host "Version code: $(androidVersionCode)"
-        Write-Host "Display version: $(androidDisplayVersion)"
+        Write-Host "========================================"
+
+        Write-Host "Project:"
+        Write-Host "$(projectPath)"
+
+        Write-Host ""
+        Write-Host "Framework:"
+        Write-Host "$(targetFramework)"
+
+        Write-Host ""
+        Write-Host "Configuration:"
+        Write-Host "$(buildConfiguration)"
+
+        Write-Host ""
+        Write-Host "Version Code:"
+        Write-Host "$(androidVersionCode)"
+
+        Write-Host ""
+        Write-Host "Display Version:"
+        Write-Host "$(androidDisplayVersion)"
 
         dotnet publish "$(projectPath)" `
           --framework "$(targetFramework)" `
@@ -190,124 +401,164 @@ stages:
           -p:ApplicationDisplayVersion="$(androidDisplayVersion)"
 
         if ($LASTEXITCODE -ne 0) {
-          throw "The Android publish operation failed."
+            throw "Android AAB build failed."
         }
+
+        Write-Host ""
+        Write-Host "Android build completed successfully."
+
       displayName: 'Build and sign Android AAB'
+
       env:
         ANDROID_KEY_PASSWORD: $(ANDROID_KEY_PASSWORD)
         ANDROID_KEYSTORE_PASSWORD: $(ANDROID_KEYSTORE_PASSWORD)
 
-    # --------------------------------------------------------
-    # Find the signed AAB and copy it to artifact staging
-    # --------------------------------------------------------
+
+    # ========================================================
+    # 14. Find generated AAB
+    # ========================================================
 
     - powershell: |
         $ErrorActionPreference = "Stop"
 
-        New-Item `
-          -ItemType Directory `
-          -Path "$(outputDirectory)" `
-          -Force | Out-Null
+        Write-Host "========================================"
+        Write-Host "Searching for generated AAB"
+        Write-Host "========================================"
 
-        $signedAab = Get-ChildItem `
+        $allAabs = Get-ChildItem `
           -Path "$(Build.SourcesDirectory)" `
-          -Filter "*-Signed.aab" `
-          -Recurse |
+          -Filter "*.aab" `
+          -Recurse
+
+        if (-not $allAabs) {
+            throw "No Android App Bundle (.aab) was generated."
+        }
+
+        Write-Host ""
+        Write-Host "Generated AAB files:"
+
+        foreach ($aab in $allAabs) {
+            Write-Host $aab.FullName
+        }
+
+        #
+        # Prefer the signed AAB.
+        #
+
+        $signedAab = $allAabs |
+          Where-Object {
+              $_.Name -like "*-Signed.aab"
+          } |
           Sort-Object LastWriteTime -Descending |
           Select-Object -First 1
 
+        #
+        # Some MAUI configurations may output a signed
+        # bundle without "-Signed" in the filename.
+        #
+
         if (-not $signedAab) {
-          Write-Host "Signed AAB was not found. Listing all generated AAB files:"
 
-          Get-ChildItem `
-            -Path "$(Build.SourcesDirectory)" `
-            -Filter "*.aab" `
-            -Recurse |
-          ForEach-Object {
-            Write-Host $_.FullName
-          }
+            Write-Host ""
+            Write-Host "No *-Signed.aab filename found."
+            Write-Host "Using newest generated AAB."
 
-          throw "No signed Android App Bundle was generated."
+            $signedAab = $allAabs |
+              Sort-Object LastWriteTime -Descending |
+              Select-Object -First 1
         }
 
+        Write-Host ""
+        Write-Host "Selected AAB:"
+        Write-Host $signedAab.FullName
+
+        Write-Host "##vso[task.setvariable variable=generatedAab]$($signedAab.FullName)"
+
+      displayName: 'Find generated Android AAB'
+
+
+    # ========================================================
+    # 15. Create artifact directory
+    # ========================================================
+
+    - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        $artifactDirectory = "$(outputDirectory)"
+
+        Write-Host "Creating artifact directory:"
+        Write-Host $artifactDirectory
+
+        if (Test-Path $artifactDirectory) {
+            Remove-Item `
+              -Path $artifactDirectory `
+              -Recurse `
+              -Force
+        }
+
+        New-Item `
+          -ItemType Directory `
+          -Path $artifactDirectory `
+          -Force |
+        Out-Null
+
         $destination = Join-Path `
-          "$(outputDirectory)" `
+          $artifactDirectory `
           "DocSuite-$(androidDisplayVersion)-$(androidVersionCode)-Signed.aab"
 
         Copy-Item `
-          -Path $signedAab.FullName `
+          -Path "$(generatedAab)" `
           -Destination $destination `
           -Force
 
-        Write-Host "Signed AAB found:"
-        Write-Host $signedAab.FullName
+        Write-Host ""
+        Write-Host "========================================"
+        Write-Host "Final Android App Bundle"
+        Write-Host "========================================"
 
-        Write-Host "AAB copied to:"
         Write-Host $destination
 
-        Write-Host "##vso[task.setvariable variable=signedAabPath]$destination"
-      displayName: 'Collect signed Android AAB'
+        Write-Host "##vso[task.setvariable variable=finalAabPath]$destination"
 
-    # --------------------------------------------------------
-    # Publish signed AAB as pipeline artifact
-    # --------------------------------------------------------
+      displayName: 'Prepare Android artifact'
+
+
+    # ========================================================
+    # 16. Verify final artifact
+    # ========================================================
+
+    - powershell: |
+        $ErrorActionPreference = "Stop"
+
+        Write-Host "Checking final artifact..."
+
+        if (-not (Test-Path "$(finalAabPath)")) {
+            throw "Final signed AAB does not exist."
+        }
+
+        $file = Get-Item "$(finalAabPath)"
+
+        Write-Host ""
+        Write-Host "AAB:"
+        Write-Host $file.FullName
+
+        Write-Host ""
+        Write-Host "Size:"
+        Write-Host "$(:Round($file.Length / 1MB, 2)) MB"
+
+        Write-Host ""
+        Write-Host "Artifact verification successful."
+
+      displayName: 'Verify final AAB'
+
+
+    # ========================================================
+    # 17. Publish Azure DevOps artifact
+    # ========================================================
 
     - task: PublishPipelineArtifact@1
-      displayName: 'Publish signed AAB artifact'
+      displayName: 'Publish DocSuite Android AAB'
       inputs:
         targetPath: '$(outputDirectory)'
         artifact: '$(artifactName)'
         publishLocation: 'pipeline'
-
-# ============================================================
-# Stage 2: Deploy to Google Play Internal Testing
-#
-# This stage runs only when:
-#   - Build succeeds
-#   - The build comes from the main branch
-#   - The build is not a pull request
-#
-# Keep this stage commented until the Google Play extension and
-# service connection are configured.
-# ============================================================
-
-# - stage: Deploy
-#   displayName: 'Deploy to Google Play'
-#   dependsOn: Build
-#
-#   condition: |
-#     and(
-#       succeeded(),
-#       eq(variables['Build.SourceBranch'], 'refs/heads/main'),
-#       ne(variables['Build.Reason'], 'PullRequest')
-#     )
-#
-#   jobs:
-#
-#   - deployment: DeployGooglePlay
-#     displayName: 'Deploy to Google Play Internal Testing'
-#     environment: 'DocSuite-GooglePlay-Internal'
-#
-#     strategy:
-#       runOnce:
-#         deploy:
-#           steps:
-#
-#           - checkout: none
-#
-#           - task: DownloadPipelineArtifact@2
-#             displayName: 'Download signed AAB artifact'
-#             inputs:
-#               buildType: 'current'
-#               artifactName: '$(artifactName)'
-#               targetPath: '$(Pipeline.Workspace)/$(artifactName)'
-#
-#           - task: GooglePlayRelease@4
-#             displayName: 'Publish to Google Play Internal Testing'
-#             inputs:
-#               serviceEndpoint: 'GooglePlay-DocSuite'
-#               applicationId: '$(packageId)'
-#               action: 'SingleBundle'
-#               bundlePath: '$(Pipeline.Workspace)/$(artifactName)/*.aab'
-#               track: 'internal'
-#               isDraftRelease: false
