@@ -359,7 +359,6 @@ stages:
               dotnet publish "$(projectPath)" `
                 --framework "$(targetFramework)" `
                 --configuration "$(buildConfiguration)" `
-                --no-restore `
                 -p:TargetFrameworks="$(targetFramework)" `
                 -p:AndroidPackageFormat=aab `
                 -p:AndroidKeyStore=true `
@@ -551,7 +550,8 @@ stages:
           $ErrorActionPreference = 'Stop'
           $output = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'Windows'
           New-Item -ItemType Directory -Path $output -Force | Out-Null
-          dotnet publish "$(projectPath)" -f net11.0-windows10.0.19041.0 -c Release `
+          dotnet publish "$(projectPath)" -c Release `
+            -p:TargetFramework=net11.0-windows10.0.19041.0 `
             -p:TargetFrameworks=net11.0-windows10.0.19041.0 `
             -p:AppxPackageSigningEnabled=false '-p:PackageCertificateThumbprint=' `
             -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxBundle=Never `
@@ -590,8 +590,8 @@ stages:
       displayName: 'Install MAUI Mac Catalyst workload'
     - bash: |
         set -euo pipefail
-        dotnet publish "$BUILD_SOURCESDIRECTORY/MauiApp.csproj" \
-          -f net11.0-maccatalyst -c Release \
+        dotnet publish "$BUILD_SOURCESDIRECTORY/MauiApp.csproj" -c Release \
+          -p:TargetFramework=net11.0-maccatalyst \
           -p:TargetFrameworks=net11.0-maccatalyst -p:CreatePackage=false
         app="$BUILD_SOURCESDIRECTORY/bin/Release/net11.0-maccatalyst/DocSuite.app"
         if [ ! -d "$app" ]; then
