@@ -19,6 +19,7 @@ env:
   ANDROID_TARGET_FRAMEWORK: net11.0-android
   WINDOWS_TARGET_FRAMEWORK: net11.0-windows10.0.19041.0
   MAC_TARGET_FRAMEWORK: net11.0-maccatalyst
+  IOS_TARGET_FRAMEWORK: net11.0-ios
   EXPECTED_ANDROID_CERTIFICATE_SHA256: E4:23:A3:3C:9B:67:E5:7B:51:69:A6:DA:8F:F3:5B:B0:49:91:22:AF:E7:4E:77:F5:3E:9F:2D:06:13:46:3F:BA
 
 jobs:
@@ -72,33 +73,52 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           dotnet --version
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to determine the .NET SDK version.' }
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Unable to determine the .NET SDK version.'
+          }
+
           dotnet --info
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to display .NET information.' }
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Unable to display .NET information.'
+          }
+
           dotnet workload list
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to list .NET workloads.' }
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Unable to list .NET workloads.'
+          }
 
       - name: Install MAUI Android workload
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           dotnet workload install maui-android
-          if ($LASTEXITCODE -ne 0) { throw 'MAUI Android workload installation failed.' }
+          if ($LASTEXITCODE -ne 0) {
+            throw 'MAUI Android workload installation failed.'
+          }
+
           dotnet workload list
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Unable to list .NET workloads.'
+          }
 
       - name: Install Android SDK dependencies
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           if ([string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) {
             throw 'The runner must provide ANDROID_HOME.'
           }
+
           if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
             throw 'The runner must provide JAVA_HOME.'
           }
 
           $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_FILE
+
           $arguments = @(
             'build', $project,
             '-t:InstallAndroidDependencies',
@@ -108,6 +128,7 @@ jobs:
             "-p:JavaSdkDirectory=$($env:JAVA_HOME)",
             '-p:AcceptAndroidSDKLicenses=true'
           )
+
           & dotnet @arguments
           if ($LASTEXITCODE -ne 0) {
             throw 'Android SDK dependency installation failed.'
@@ -117,13 +138,19 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_FILE
-          & dotnet restore $project "-p:TargetFrameworks=$($env:ANDROID_TARGET_FRAMEWORK)"
-          if ($LASTEXITCODE -ne 0) { throw 'NuGet restore failed.' }
 
-      # Create repository or environment secrets named:
-      # ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS,
-      # ANDROID_KEY_PASSWORD, and ANDROID_KEYSTORE_PASSWORD.
+          $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_FILE
+
+          & dotnet restore $project "-p:TargetFrameworks=$($env:ANDROID_TARGET_FRAMEWORK)"
+          if ($LASTEXITCODE -ne 0) {
+            throw 'NuGet restore failed.'
+          }
+
+      # Required GitHub Actions secrets:
+      # ANDROID_KEYSTORE_BASE64
+      # ANDROID_KEY_ALIAS
+      # ANDROID_KEY_PASSWORD
+      # ANDROID_KEYSTORE_PASSWORD
       - name: Materialize and validate Android signing configuration
         shell: pwsh
         env:
@@ -147,6 +174,7 @@ jobs:
           }
 
           $keystorePath = Join-Path $env:RUNNER_TEMP 'docsuite-upload.jks'
+
           try {
             $bytes = [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64)
             [IO.File]::WriteAllBytes($keystorePath, $bytes)
@@ -160,26 +188,38 @@ jobs:
             throw 'The Android keystore was not materialized correctly.'
           }
 
-          & keytool -list -keystore $keystorePath -storepass:env KEYSTORE_PASSWORD -alias $env:KEY_ALIAS
+          & keytool -list `
+            -keystore $keystorePath `
+            -storepass:env KEYSTORE_PASSWORD `
+            -alias $env:KEY_ALIAS
+
           if ($LASTEXITCODE -ne 0) {
             throw 'Keystore password or alias is incorrect.'
           }
 
-          "ANDROID_KEYSTORE_PATH=$keystorePath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ANDROID_KEYSTORE_PATH=$keystorePath" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
           Write-Host 'Android signing configuration validated successfully.'
 
       - name: Generate Android version
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           $versionCode = 10000L + [long]$env:GITHUB_RUN_NUMBER
           if ($versionCode -gt 2100000000) {
             throw 'Android version code exceeds the Google Play limit.'
           }
+
           $displayVersion = "1.0.$($env:GITHUB_RUN_NUMBER)"
 
-          "ANDROID_VERSION_CODE=$versionCode" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "ANDROID_DISPLAY_VERSION=$displayVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ANDROID_VERSION_CODE=$versionCode" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          "ANDROID_DISPLAY_VERSION=$displayVersion" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
           Write-Host "Android version code: $versionCode"
           Write-Host "Display version: $displayVersion"
 
@@ -191,6 +231,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
+
           $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_FILE
           $storePasswordFile = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).storepass"
           $keyPasswordFile = Join-Path $env:RUNNER_TEMP "$([guid]::NewGuid()).keypass"
@@ -201,6 +242,7 @@ jobs:
               $env:ANDROID_KEYSTORE_PASSWORD,
               [Text.UTF8Encoding]::new($false)
             )
+
             [IO.File]::WriteAllText(
               $keyPasswordFile,
               $env:ANDROID_KEY_PASSWORD,
@@ -221,6 +263,7 @@ jobs:
               "-p:ApplicationVersion=$($env:ANDROID_VERSION_CODE)",
               "-p:ApplicationDisplayVersion=$($env:ANDROID_DISPLAY_VERSION)"
             )
+
             & dotnet @arguments
             if ($LASTEXITCODE -ne 0) {
               throw 'Android AAB build or signing failed.'
@@ -238,6 +281,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           $bundlePath = Join-Path $env:GITHUB_WORKSPACE 'bin\Release\net11.0-android\publish\com.awaneesh.docsuite-Signed.aab'
           if (-not (Test-Path -LiteralPath $bundlePath -PathType Leaf)) {
             throw "The expected signed AAB was not generated: $bundlePath"
@@ -247,6 +291,7 @@ jobs:
           if (Test-Path -LiteralPath $artifactDirectory) {
             Remove-Item -LiteralPath $artifactDirectory -Recurse -Force
           }
+
           New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
 
           $fileName = "DocSuite-$($env:ANDROID_DISPLAY_VERSION)-$($env:ANDROID_VERSION_CODE)-Signed.aab"
@@ -254,7 +299,9 @@ jobs:
           Copy-Item -LiteralPath $bundlePath -Destination $finalAab -Force
 
           $file = Get-Item -LiteralPath $finalAab
-          if ($file.Length -le 0) { throw 'Generated AAB is empty.' }
+          if ($file.Length -le 0) {
+            throw 'Generated AAB is empty.'
+          }
 
           $verification = & jarsigner -verify $finalAab 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0 -or
@@ -267,10 +314,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw 'Unable to read the AAB signing certificate.'
           }
+
           $fingerprintMatch = [regex]::Match($certificate, 'SHA256:\s*([0-9A-Fa-f:]+)')
           if (-not $fingerprintMatch.Success) {
             throw 'Unable to find the SHA-256 signing certificate fingerprint.'
           }
+
           $actualFingerprint = $fingerprintMatch.Groups[1].Value.ToUpperInvariant()
           if ($actualFingerprint -ne $env:EXPECTED_ANDROID_CERTIFICATE_SHA256) {
             throw 'AAB certificate does not match the DocSuite upload certificate.'
@@ -280,7 +329,10 @@ jobs:
           $bundletool = Get-ChildItem -Path $sdkPacks -Filter 'bundletool.jar' -File -Recurse |
             Sort-Object FullName -Descending |
             Select-Object -First 1
-          if (-not $bundletool) { throw 'Android bundletool was not found.' }
+
+          if (-not $bundletool) {
+            throw 'Android bundletool was not found.'
+          }
 
           & java -jar $bundletool.FullName validate "--bundle=$finalAab"
           if ($LASTEXITCODE -ne 0) {
@@ -318,13 +370,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           dotnet workload install maui-windows
-          if ($LASTEXITCODE -ne 0) { throw 'MAUI Windows workload installation failed.' }
+          if ($LASTEXITCODE -ne 0) {
+            throw 'MAUI Windows workload installation failed.'
+          }
 
       - name: Publish and verify Windows MSIX
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_FILE
           if (-not (Test-Path -LiteralPath $project -PathType Leaf)) {
             throw "Project does not exist: $project"
@@ -345,8 +401,11 @@ jobs:
             '-p:AppxBundle=Never',
             "-p:AppxPackageDir=$outputWithSeparator"
           )
+
           & dotnet @arguments
-          if ($LASTEXITCODE -ne 0) { throw 'Windows MSIX build failed.' }
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Windows MSIX build failed.'
+          }
 
           $packages = @(Get-ChildItem -LiteralPath $output -Recurse -Filter '*.msix' -File)
           if ($packages.Count -ne 1 -or $packages[0].Length -eq 0) {
@@ -383,6 +442,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           xcodebuild -version
           dotnet workload install maui-maccatalyst
 
@@ -390,6 +450,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           project="$GITHUB_WORKSPACE/$PROJECT_FILE"
           if [[ ! -f "$project" ]]; then
             echo "Project does not exist: $project" >&2
@@ -398,11 +459,18 @@ jobs:
 
           dotnet publish "$project" \
             --configuration "$BUILD_CONFIGURATION" \
-            -p:TargetFramework="$MAC_TARGET_FRAMEWORK" \
+            --framework "$MAC_TARGET_FRAMEWORK" \
+            --runtime maccatalyst-arm64 \
             -p:TargetFrameworks="$MAC_TARGET_FRAMEWORK" \
             -p:CreatePackage=false
 
-          search_root="$GITHUB_WORKSPACE/bin/Release/$MAC_TARGET_FRAMEWORK"
+          search_root="$GITHUB_WORKSPACE/bin/$BUILD_CONFIGURATION/$MAC_TARGET_FRAMEWORK/maccatalyst-arm64"
+
+          if [[ ! -d "$search_root" ]]; then
+            echo "Mac Catalyst output directory not found: $search_root" >&2
+            exit 1
+          fi
+
           apps=()
           while IFS= read -r -d '' candidate; do
             apps+=("$candidate")
@@ -416,13 +484,16 @@ jobs:
 
           output="$RUNNER_TEMP/Mac"
           mkdir -p "$output"
-          archive="$output/DocSuite-Mac-unsigned.zip"
+
+          archive="$output/DocSuite-Mac-arm64-unsigned.zip"
           ditto -c -k --sequesterRsrc --keepParent "${apps[0]}" "$archive"
+
           if [[ ! -s "$archive" ]]; then
             echo 'Mac Catalyst archive is missing or empty.' >&2
             exit 1
           fi
 
+          echo "Mac Catalyst artifact: $archive"
           shasum -a 256 "$archive"
 
       - name: Publish Mac artifact
@@ -430,4 +501,85 @@ jobs:
         with:
           name: Mac
           path: ${{ runner.temp }}/Mac
+          if-no-files-found: error
+
+  ios:
+    name: Build iOS Simulator app
+    runs-on: xcode-27
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET 11 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install MAUI iOS workload
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          xcodebuild -version
+          dotnet workload install maui-ios
+
+      - name: Build and verify iOS Simulator app
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          project="$GITHUB_WORKSPACE/$PROJECT_FILE"
+          if [[ ! -f "$project" ]]; then
+            echo "Project does not exist: $project" >&2
+            exit 1
+          fi
+
+          dotnet build "$project" \
+            --configuration "$BUILD_CONFIGURATION" \
+            --framework "$IOS_TARGET_FRAMEWORK" \
+            --runtime iossimulator-arm64 \
+            -p:TargetFrameworks="$IOS_TARGET_FRAMEWORK" \
+            -p:EnableCodeSigning=false
+
+          search_root="$GITHUB_WORKSPACE/bin/$BUILD_CONFIGURATION/$IOS_TARGET_FRAMEWORK/iossimulator-arm64"
+
+          if [[ ! -d "$search_root" ]]; then
+            echo "iOS Simulator output directory not found: $search_root" >&2
+            exit 1
+          fi
+
+          apps=()
+          while IFS= read -r -d '' candidate; do
+            apps+=("$candidate")
+          done < <(find "$search_root" -type d -name 'DocSuite.app' -prune -print0)
+
+          if (( ${#apps[@]} != 1 )); then
+            echo "Expected exactly one DocSuite.app, found ${#apps[@]}." >&2
+            printf '%s\n' "${apps[@]:-}"
+            exit 1
+          fi
+
+          output="$RUNNER_TEMP/iOS"
+          mkdir -p "$output"
+
+          archive="$output/DocSuite-iOS-Simulator-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "${apps[0]}" "$archive"
+
+          if [[ ! -s "$archive" ]]; then
+            echo 'iOS Simulator archive is missing or empty.' >&2
+            exit 1
+          fi
+
+          echo "iOS Simulator artifact: $archive"
+          shasum -a 256 "$archive"
+
+      - name: Publish iOS Simulator artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iOS-Simulator
+          path: ${{ runner.temp }}/iOS
           if-no-files-found: error
