@@ -116,5 +116,9 @@
 	    <Generator>MSBuild:Compile</Generator>
 	  </MauiXaml>
 	</ItemGroup>
+
+	<ItemGroup>
+	  <None Include=".github\workflows\docsuite-release.yml" />
+	</ItemGroup>
 	
 </Project>
